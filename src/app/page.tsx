@@ -13,7 +13,12 @@ import {
   CreditCard,
   Receipt,
   Tag,
+  LogOut,
+  User,
+  Lock,
+  Mail,
 } from "lucide-react";
+import type { User as SupabaseUser } from "@supabase/supabase-js";
 
 interface Category {
   id: string;
@@ -34,6 +39,16 @@ interface Transaction {
 }
 
 export default function Home() {
+  const [currentUser, setCurrentUser] = useState<SupabaseUser | null>(null);
+  const [authLoading, setAuthLoading] = useState(true);
+
+  // Estados de Auth
+  const [isSignUp, setIsSignUp] = useState(false);
+  const [email, setEmail] = useState("");
+  const [password, setPassword] = useState("");
+  const [authError, setAuthError] = useState("");
+
+  // Estados de la App
   const [transactions, setTransactions] = useState<Transaction[]>([]);
   const [categories, setCategories] = useState<Category[]>([]);
   const [description, setDescription] = useState("");
@@ -42,12 +57,31 @@ export default function Home() {
   const [categoryId, setCategoryId] = useState<string>("");
   const [loading, setLoading] = useState(false);
 
+  // Escuchar sesión activa
   useEffect(() => {
-    fetchCategories();
-    fetchTransactions();
+    supabase.auth.getSession().then(({ data: { session } }) => {
+      setCurrentUser(session?.user ?? null);
+      setAuthLoading(false);
+    });
+
+    const {
+      data: { subscription },
+    } = supabase.auth.onAuthStateChange((_event, session) => {
+      setCurrentUser(session?.user ?? null);
+      setAuthLoading(false);
+    });
+
+    return () => subscription.unsubscribe();
   }, []);
 
-  // Actualizar la categoría seleccionada por defecto al alternar Gasto / Ingreso
+  // Cargar datos cuando el usuario esté autenticado
+  useEffect(() => {
+    if (currentUser) {
+      fetchCategories();
+      fetchTransactions();
+    }
+  }, [currentUser]);
+
   useEffect(() => {
     const availableCategories = categories.filter((c) => c.type === type);
     if (availableCategories.length > 0) {
@@ -63,13 +97,10 @@ export default function Home() {
       .select("*")
       .order("name", { ascending: true });
 
-    if (!error && data) {
-      setCategories(data);
-    }
+    if (!error && data) setCategories(data);
   }
 
   async function fetchTransactions() {
-    // Consulta con join a la tabla de categories
     const { data, error } = await supabase
       .from("transactions")
       .select("*, categories(name)")
@@ -80,9 +111,32 @@ export default function Home() {
     }
   }
 
+  async function handleAuth(e: React.FormEvent) {
+    e.preventDefault();
+    setAuthError("");
+    setLoading(true);
+
+    if (isSignUp) {
+      const { error } = await supabase.auth.signUp({ email, password });
+      if (error) setAuthError(error.message);
+    } else {
+      const { error } = await supabase.auth.signInWithPassword({
+        email,
+        password,
+      });
+      if (error) setAuthError(error.message);
+    }
+    setLoading(false);
+  }
+
+  async function handleSignOut() {
+    await supabase.auth.signOut();
+    setTransactions([]);
+  }
+
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
-    if (!description || !amount) return;
+    if (!description || !amount || !currentUser) return;
 
     setLoading(true);
     const { error } = await supabase.from("transactions").insert([
@@ -91,6 +145,7 @@ export default function Home() {
         amount: parseFloat(amount),
         type,
         category_id: categoryId || null,
+        user_id: currentUser.id,
       },
     ]);
 
@@ -107,6 +162,106 @@ export default function Home() {
     if (!error) fetchTransactions();
   }
 
+  if (authLoading) {
+    return (
+      <main className="min-h-screen bg-[#0B0F17] flex items-center justify-center text-zinc-400 font-sans">
+        <p className="animate-pulse text-sm">Cargando billetera...</p>
+      </main>
+    );
+  }
+
+  // Vista de Login / Registro si no hay sesión
+  if (!currentUser) {
+    return (
+      <main className="min-h-screen bg-[#0B0F17] text-zinc-100 font-sans flex items-center justify-center p-4 antialiased selection:bg-indigo-500 selection:text-white">
+        <div className="w-full max-w-md bg-zinc-900/70 border border-zinc-800/80 rounded-3xl p-6 sm:p-8 backdrop-blur-xl shadow-2xl">
+          <div className="flex flex-col items-center gap-2 mb-6">
+            <div className="p-3 bg-gradient-to-tr from-indigo-600 to-violet-500 rounded-2xl shadow-lg shadow-indigo-500/20">
+              <Wallet className="w-6 h-6 text-white" />
+            </div>
+            <h1 className="text-xl font-bold text-white tracking-tight">
+              Finance Tracker
+            </h1>
+            <p className="text-xs text-zinc-400 text-center">
+              {isSignUp
+                ? "Crea tu cuenta para gestionar tus gastos"
+                : "Inicia sesión con tu cuenta personal"}
+            </p>
+          </div>
+
+          <form onSubmit={handleAuth} className="flex flex-col gap-4">
+            <div>
+              <label className="text-xs text-zinc-400 font-medium mb-1 block">
+                Correo electrónico
+              </label>
+              <div className="relative">
+                <Mail className="w-4 h-4 text-zinc-500 absolute left-3.5 top-1/2 -translate-y-1/2" />
+                <input
+                  type="email"
+                  placeholder="ejemplo@correo.com"
+                  value={email}
+                  onChange={(e) => setEmail(e.target.value)}
+                  className="w-full bg-zinc-950/70 border border-zinc-800 rounded-xl pl-10 pr-3.5 py-2.5 text-sm text-zinc-100 placeholder-zinc-500 focus:outline-none focus:ring-2 focus:ring-indigo-500/50 focus:border-indigo-500 transition-all"
+                  required
+                />
+              </div>
+            </div>
+
+            <div>
+              <label className="text-xs text-zinc-400 font-medium mb-1 block">
+                Contraseña
+              </label>
+              <div className="relative">
+                <Lock className="w-4 h-4 text-zinc-500 absolute left-3.5 top-1/2 -translate-y-1/2" />
+                <input
+                  type="password"
+                  placeholder="••••••••"
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  className="w-full bg-zinc-950/70 border border-zinc-800 rounded-xl pl-10 pr-3.5 py-2.5 text-sm text-zinc-100 placeholder-zinc-500 focus:outline-none focus:ring-2 focus:ring-indigo-500/50 focus:border-indigo-500 transition-all"
+                  required
+                />
+              </div>
+            </div>
+
+            {authError && (
+              <p className="text-xs text-rose-400 bg-rose-500/10 border border-rose-500/20 p-2.5 rounded-xl text-center">
+                {authError}
+              </p>
+            )}
+
+            <button
+              type="submit"
+              disabled={loading}
+              className="w-full bg-indigo-600 hover:bg-indigo-500 active:scale-[0.99] disabled:opacity-50 text-white font-medium py-2.5 rounded-xl text-sm transition-all duration-150 shadow-lg shadow-indigo-600/20 mt-2 cursor-pointer"
+            >
+              {loading
+                ? "Procesando..."
+                : isSignUp
+                  ? "Registrarse"
+                  : "Iniciar Sesión"}
+            </button>
+          </form>
+
+          <div className="mt-6 pt-4 border-t border-zinc-800/80 text-center">
+            <button
+              onClick={() => {
+                setIsSignUp(!isSignUp);
+                setAuthError("");
+              }}
+              className="text-xs text-zinc-400 hover:text-indigo-400 transition-colors"
+            >
+              {isSignUp
+                ? "¿Ya tienes cuenta? Inicia sesión"
+                : "¿No tienes cuenta? Regístrate aquí"}
+            </button>
+          </div>
+        </div>
+      </main>
+    );
+  }
+
+  // Vista principal con usuario logueado
   const incomeTotal = transactions
     .filter((t) => t.type === "income")
     .reduce((acc, t) => acc + Number(t.amount), 0);
@@ -121,7 +276,7 @@ export default function Home() {
   return (
     <main className="min-h-screen bg-[#0B0F17] text-zinc-100 font-sans pb-12 antialiased selection:bg-indigo-500 selection:text-white">
       <div className="max-w-xl mx-auto px-4 sm:px-6 pt-6 flex flex-col gap-6">
-        {/* Header Superior */}
+        {/* Header Superior con Perfil y Logout */}
         <header className="flex justify-between items-center py-2">
           <div className="flex items-center gap-2.5">
             <div className="p-2.5 bg-gradient-to-tr from-indigo-600 to-violet-500 rounded-2xl shadow-lg shadow-indigo-500/20 ring-1 ring-white/10">
@@ -131,13 +286,20 @@ export default function Home() {
               <h1 className="text-base font-semibold tracking-tight text-white">
                 Mi Billetera
               </h1>
-              <p className="text-xs text-zinc-400">Finanzas Personales</p>
+              <p className="text-xs text-zinc-400 truncate max-w-[180px] sm:max-w-xs">
+                {currentUser.email}
+              </p>
             </div>
           </div>
-          <div className="flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-emerald-500/10 border border-emerald-500/20 text-emerald-400 text-xs font-medium">
-            <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse"></span>
-            En línea
-          </div>
+
+          <button
+            onClick={handleSignOut}
+            className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-zinc-900 border border-zinc-800 text-zinc-400 hover:text-rose-400 hover:border-rose-500/30 text-xs font-medium transition-all"
+            title="Cerrar sesión"
+          >
+            <LogOut className="w-3.5 h-3.5" />
+            <span>Salir</span>
+          </button>
         </header>
 
         {/* Tarjeta de Balance */}
@@ -192,7 +354,6 @@ export default function Home() {
           </div>
 
           <form onSubmit={handleSubmit} className="flex flex-col gap-4">
-            {/* Toggle Tipo */}
             <div className="grid grid-cols-2 p-1 bg-zinc-950/70 border border-zinc-800/70 rounded-2xl">
               <button
                 type="button"
@@ -220,7 +381,6 @@ export default function Home() {
               </button>
             </div>
 
-            {/* Inputs con selector de Categoría Dinámico */}
             <div className="flex flex-col gap-3">
               <div>
                 <label className="text-[11px] text-zinc-400 font-medium ml-1 mb-1 block">
@@ -228,7 +388,7 @@ export default function Home() {
                 </label>
                 <input
                   type="text"
-                  placeholder="Ej. Combustible, Supermercado, Factura..."
+                  placeholder="Ej. Combustible, Supermercado..."
                   value={description}
                   onChange={(e) => setDescription(e.target.value)}
                   className="w-full bg-zinc-950/60 border border-zinc-800 rounded-xl px-3.5 py-2.5 text-sm text-zinc-100 placeholder-zinc-500 focus:outline-none focus:ring-2 focus:ring-indigo-500/50 focus:border-indigo-500 transition-all"
@@ -290,13 +450,13 @@ export default function Home() {
           </form>
         </section>
 
-        {/* Historial con Badge de Categoría */}
+        {/* Historial */}
         <section className="flex flex-col gap-3">
           <div className="flex items-center justify-between px-1">
             <div className="flex items-center gap-2">
               <Receipt className="w-4 h-4 text-zinc-400" />
               <h2 className="text-sm font-semibold text-zinc-200">
-                Actividad Reciente
+                Mis Movimientos
               </h2>
             </div>
             <span className="text-xs text-zinc-500">
@@ -306,7 +466,7 @@ export default function Home() {
 
           {transactions.length === 0 ? (
             <div className="rounded-2xl border border-dashed border-zinc-800/80 p-8 text-center text-zinc-500 text-xs">
-              Aún no hay transacciones registradas.
+              Aún no tienes transacciones registradas en tu cuenta.
             </div>
           ) : (
             <div className="flex flex-col gap-2.5">
